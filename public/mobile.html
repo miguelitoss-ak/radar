@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <!--
+    viewport com maximum-scale=1: evita o zoom automático em campos de input no iOS.
+    Essencial para uma boa experiência de formulário no celular.
+  -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>📱 Radar — Celular do Aluno</title>
+
+  <!-- Socket.io cliente — servido automaticamente pelo nosso servidor Node.js -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 16px;
+      padding: 30px 24px;
+      width: 100%;
+      max-width: 380px;
+      text-align: center;
+    }
+
+    .emoji-header { font-size: 3rem; margin-bottom: 10px; }
+
+    h1 {
+      font-size: 1.4rem;
+      color: #58a6ff;
+      margin-bottom: 6px;
+    }
+
+    .subtitulo {
+      font-size: 0.85rem;
+      color: #8b949e;
+      margin-bottom: 24px;
+    }
+
+    /* --- Tela de registro (pede o nome) --- */
+    #tela-registro input {
+      width: 100%;
+      padding: 14px;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      color: #e6edf3;
+      font-size: 1.1rem;
+      text-align: center;
+      outline: none;
+      margin-bottom: 16px;
+      transition: border-color 0.2s;
+    }
+
+    #tela-registro input:focus {
+      border-color: #58a6ff;
+    }
+
+    #btn-iniciar {
+      width: 100%;
+      padding: 14px;
+      background: #238636;
+      border: none;
+      border-radius: 10px;
+      color: #fff;
+      font-size: 1.1rem;
+      font-weight: bold;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    #btn-iniciar:hover { background: #2ea043; }
+    #btn-iniciar:disabled { background: #3d444d; cursor: not-allowed; }
+
+    /* --- Tela de transmissão (GPS ativo) --- */
+    #tela-transmitindo { display: none; }
+
+    .status-box {
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      padding: 16px;
+      margin: 16px 0;
+      font-size: 0.9rem;
+      text-align: left;
+    }
+
+    .status-linha {
+      display: flex;
+      justify-content: space-between;
+      padding: 5px 0;
+      border-bottom: 1px solid #21262d;
+    }
+    .status-linha:last-child { border-bottom: none; }
+
+    .label { color: #8b949e; }
+    .valor { color: #e6edf3; font-weight: bold; }
+
+    /* Indicador animado de transmissão */
+    .transmitindo-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #0f2a1a;
+      border: 1px solid #3fb950;
+      border-radius: 20px;
+      padding: 8px 16px;
+      color: #3fb950;
+      font-size: 0.9rem;
+      font-weight: bold;
+      margin: 10px 0;
+    }
+
+    .dot-animado {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: #3fb950;
+      animation: pulsar 1.2s infinite;
+    }
+
+    @keyframes pulsar {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%       { opacity: 0.3; transform: scale(0.7); }
+    }
+
+    /* Mensagem de erro */
+    #msg-erro {
+      display: none;
+      background: #2d0e0e;
+      border: 1px solid #f85149;
+      border-radius: 10px;
+      padding: 12px;
+      color: #f85149;
+      font-size: 0.85rem;
+      margin-top: 12px;
+      text-align: left;
+    }
+
+    #btn-parar {
+      width: 100%;
+      padding: 12px;
+      background: #da3633;
+      border: none;
+      border-radius: 10px;
+      color: #fff;
+      font-size: 1rem;
+      font-weight: bold;
+      cursor: pointer;
+      margin-top: 16px;
+      transition: background 0.2s;
+    }
+    #btn-parar:hover { background: #f85149; }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <div class="emoji-header">📡</div>
+    <h1>Radar em Tempo Real</h1>
+    <p class="subtitulo">Tópicos Especiais em Web — IFRS</p>
+
+    <!-- =====================================================================
+         TELA 1: Registro do aluno
+         Exibida inicialmente. O aluno digita o nome e clica em Iniciar.
+    ====================================================================== -->
+    <div id="tela-registro">
+      <input
+        type="text"
+        id="input-nome"
+        placeholder="Digite seu nome..."
+        maxlength="30"
+        autocomplete="off"
+      />
+      <button id="btn-iniciar">🚀 Iniciar Transmissão</button>
+      <div id="msg-erro"></div>
+    </div>
+
+    <!-- =====================================================================
+         TELA 2: Transmissão ativa
+         Exibida após o GPS ser ativado com sucesso.
+    ====================================================================== -->
+    <div id="tela-transmitindo">
+      <div class="transmitindo-badge">
+        <div class="dot-animado"></div>
+        Transmitindo ao vivo
+      </div>
+
+      <div class="status-box">
+        <div class="status-linha">
+          <span class="label">👤 Aluno:</span>
+          <span class="valor" id="display-nome">—</span>
+        </div>
+        <div class="status-linha">
+          <span class="label">📍 Latitude:</span>
+          <span class="valor" id="display-lat">Aguardando...</span>
+        </div>
+        <div class="status-linha">
+          <span class="label">📍 Longitude:</span>
+          <span class="valor" id="display-lng">Aguardando...</span>
+        </div>
+        <div class="status-linha">
+          <span class="label">🎯 Precisão:</span>
+          <span class="valor" id="display-precisao">—</span>
+        </div>
+        <div class="status-linha">
+          <span class="label">🔄 Atualizações:</span>
+          <span class="valor" id="display-updates">0</span>
+        </div>
+      </div>
+
+      <button id="btn-parar">⏹️ Parar Transmissão</button>
+    </div>
+  </div>
+
+
+  <script>
+    // =========================================================================
+    // CONEXÃO COM O SERVIDOR
+    // =========================================================================
+    // io() conecta automaticamente ao servidor que serviu esta página.
+    // O Socket.io tenta WebSocket primeiro; se falhar, usa long-polling (fallback).
+    const socket = io();
+
+    // =========================================================================
+    // ESTADO LOCAL
+    // =========================================================================
+    let nomeAluno = "";
+    let watchId = null;     // ID do watchPosition; guardamos para poder cancelar depois
+    let totalUpdates = 0;   // Contador de atualizações enviadas (feedback visual)
+
+    // =========================================================================
+    // REFERÊNCIAS AOS ELEMENTOS DA TELA
+    // =========================================================================
+    const telaRegistro     = document.getElementById("tela-registro");
+    const telaTransmitindo = document.getElementById("tela-transmitindo");
+    const inputNome        = document.getElementById("input-nome");
+    const btnIniciar       = document.getElementById("btn-iniciar");
+    const btnParar         = document.getElementById("btn-parar");
+    const msgErro          = document.getElementById("msg-erro");
+
+    // =========================================================================
+    // FUNÇÃO: mostrarErro
+    // =========================================================================
+    function mostrarErro(texto) {
+      msgErro.textContent = "⚠️ " + texto;
+      msgErro.style.display = "block";
+      btnIniciar.disabled = false;
+    }
+
+    // =========================================================================
+    // BOTÃO "INICIAR" — Fluxo principal
+    // =========================================================================
+    btnIniciar.addEventListener("click", () => {
+      nomeAluno = inputNome.value.trim();
+
+      // Validação simples do nome
+      if (nomeAluno.length < 2) {
+        mostrarErro("Por favor, digite seu nome completo (mín. 2 caracteres).");
+        return;
+      }
+
+      // Desativa o botão para evitar duplo clique
+      btnIniciar.disabled = true;
+      msgErro.style.display = "none";
+
+      // -----------------------------------------------------------------------
+      // VERIFICAÇÃO DE SUPORTE À GEOLOCALIZAÇÃO
+      // -----------------------------------------------------------------------
+      // A API navigator.geolocation só funciona em HTTPS ou localhost.
+      // É por isso que usamos o localtunnel para criar um túnel HTTPS!
+      if (!navigator.geolocation) {
+        mostrarErro("Seu navegador não suporta geolocalização.");
+        return;
+      }
+
+      // -----------------------------------------------------------------------
+      // REGISTRO NO SERVIDOR
+      // -----------------------------------------------------------------------
+      // Emite o nome para o servidor ANTES de pedir a posição.
+      // Assim o mapa já cria uma entrada para o aluno (mesmo sem GPS ainda).
+      socket.emit("registrar-aluno", { nome: nomeAluno });
+
+      // -----------------------------------------------------------------------
+      // INICIALIZAÇÃO DO GPS — watchPosition
+      // -----------------------------------------------------------------------
+      // watchPosition é diferente de getCurrentPosition:
+      //   - getCurrentPosition → pega UMA vez e para
+      //   - watchPosition      → fica monitorando CONTINUAMENTE (ideal para rastreamento!)
+      //
+      // Ela chama o callback de sucesso cada vez que a posição muda.
+      watchId = navigator.geolocation.watchPosition(
+        // --- Callback de SUCESSO ---
+        (posicao) => {
+          const lat = posicao.coords.latitude;
+          const lng = posicao.coords.longitude;
+          const precisao = posicao.coords.accuracy; // em metros
+
+          //envia a posição para o servidor via WebSocket
+          socket.emit("atualizar-posicao", { lat, lng });          
+
+          // Atualiza a interface do celular com os valores recebidos
+          totalUpdates++;
+          document.getElementById("display-nome").textContent      = nomeAluno;
+          document.getElementById("display-lat").textContent       = lat.toFixed(6);
+          document.getElementById("display-lng").textContent       = lng.toFixed(6);
+          document.getElementById("display-precisao").textContent  = `±${precisao.toFixed(0)}m`;
+          document.getElementById("display-updates").textContent   = totalUpdates;
+        },
+
+        // --- Callback de ERRO ---
+        (erro) => {
+          // Erros mais comuns:
+          // 1 = PERMISSION_DENIED (usuário recusou o GPS)
+          // 2 = POSITION_UNAVAILABLE (sem sinal)
+          // 3 = TIMEOUT
+          const mensagens = {
+            1: "Permissão de localização negada. Verifique as configurações do navegador.",
+            2: "Não foi possível obter sua posição. Verifique o GPS.",
+            3: "Tempo esgotado ao obter a localização. Tente novamente.",
+          };
+          mostrarErro(mensagens[erro.code] || `Erro desconhecido (código ${erro.code}).`);
+
+          // Volta para a tela de registro
+          telaRegistro.style.display = "block";
+          telaTransmitindo.style.display = "none";
+        },
+
+        // --- Opções do watchPosition ---
+        {
+          enableHighAccuracy: true, // Usa GPS de alta precisão (mais lento, mais preciso)
+          maximumAge: 0,            // Nunca usa posição em cache; sempre busca nova
+          timeout: 15000,           // Desiste após 15 segundos sem resposta
+        }
+      );
+
+      // -----------------------------------------------------------------------
+      // TROCA DE TELA: registro → transmitindo
+      // -----------------------------------------------------------------------
+      telaRegistro.style.display     = "none";
+      telaTransmitindo.style.display = "block";
+
+      // Impede o celular de bloquear a tela enquanto transmite
+      // (funciona em alguns navegadores móveis modernos via Wake Lock API)
+      try {
+        navigator.wakeLock?.request("screen");
+      } catch (e) {
+        // Silencioso: nem todos os navegadores suportam
+      }
+    });
+
+    // =========================================================================
+    // BOTÃO "PARAR" — Encerra a transmissão
+    // =========================================================================
+    btnParar.addEventListener("click", () => {
+      // Cancela o watchPosition usando o ID retornado na inicialização
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+
+      // Fecha a conexão WebSocket explicitamente
+      // Isso dispara o evento "disconnect" no servidor → remove o pino do mapa
+      socket.disconnect();
+
+      // Recarrega a página para uma nova sessão limpa
+      window.location.reload();
+    });
+
+    // =========================================================================
+    // ENTER no campo de nome → equivale a clicar em "Iniciar"
+    // =========================================================================
+    inputNome.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") btnIniciar.click();
+    });
+
+    // =========================================================================
+    // FEEDBACK DE CONEXÃO COM O SERVIDOR
+    // =========================================================================
+    socket.on("connect", () => {
+      console.log("✅ Conectado ao servidor. Socket ID:", socket.id);
+    });
+
+    socket.on("disconnect", () => {
+      console.log("❌ Desconectado do servidor.");
+    });
+  </script>
+</body>
+</html>

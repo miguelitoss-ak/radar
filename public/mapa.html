@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🗺️ Radar em Tempo Real</title>
+
+  <!--
+    LEAFLET.JS — Biblioteca de mapas open-source
+    Usamos a CDN oficial. Ela usa os mapas do OpenStreetMap, que são
+    100% gratuitos e não exigem nenhum cadastro ou chave de API.
+    Precisamos de dois arquivos: o CSS (visual do mapa) e o JS (funcionalidade).
+  -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!--
+    SOCKET.IO (cliente) — O servidor Socket.io serve automaticamente este script.
+    Não precisamos baixar nada; o próprio servidor Node.js o disponibiliza.
+  -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    /* Reset básico para garantir que o mapa ocupe toda a tela */
+    html, body {
+      width: 100%;
+      height: 100%;
+    }
+
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Segoe UI', Arial, sans-serif;
+      background: #0d1117;
+      color: #c9d1d9;
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    /* Cabeçalho do painel */
+    header {
+      background: #161b22;
+      border-bottom: 2px solid #30363d;
+      padding: 14px 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 2;
+    }
+
+    header h1 {
+      font-size: 1.3rem;
+      color: #58a6ff;
+      letter-spacing: 1px;
+      line-height: 1.2;
+    }
+
+    /* Contador de alunos conectados */
+    #contador {
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 20px;
+      padding: 6px 16px;
+      font-size: 0.9rem;
+      color: #3fb950;
+      min-width: 170px;
+      text-align: right;
+    }
+
+    /* O mapa ocupa todo o espaço restante */
+    #mapa {
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+    }
+
+    /* Painel lateral com lista de alunos */
+    #painel-lateral {
+      position: absolute;
+      top: 82px;
+      right: 18px;
+      z-index: 1000; /* Fica acima do mapa Leaflet */
+      background: rgba(22, 27, 34, 0.95);
+      border: 1px solid #30363d;
+      border-radius: 14px;
+      padding: 16px;
+      min-width: 200px;
+      max-height: calc(100vh - 110px);
+      overflow-y: auto;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    #painel-lateral h2 {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: #8b949e;
+      margin-bottom: 10px;
+      border-bottom: 1px solid #30363d;
+      padding-bottom: 8px;
+    }
+
+    .aluno-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 0;
+      font-size: 0.95rem;
+      color: #e6edf3;
+      border-bottom: 1px solid #21262d;
+      line-height: 1.3;
+    }
+
+    .aluno-item:last-child {
+      border-bottom: none;
+    }
+
+    /* Bolinha indicadora de status (verde = com GPS, cinza = sem GPS ainda) */
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #3fb950;
+      flex-shrink: 0;
+      animation: pulsar 1.5s infinite;
+    }
+
+    .status-dot.sem-gps {
+      background: #6e7681;
+      animation: none;
+    }
+
+    @keyframes pulsar {
+      0%, 100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+      50% {
+        opacity: 0.5;
+        transform: scale(0.8);
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>📡 Radar em Tempo Real — Web Tópicos Especiais</h1>
+    <div id="contador">● <span id="num-alunos">0</span> aluno(s) conectado(s)</div>
+  </header>
+
+  <!-- O mapa será renderizado dentro desta div pelo Leaflet -->
+  <div id="mapa"></div>
+
+  <!-- Painel lateral com a lista de alunos -->
+  <div id="painel-lateral">
+    <h2>📍 Alunos no Mapa</h2>
+    <div id="lista-alunos">
+      <p style="color:#6e7681; font-size:0.8rem;">Aguardando conexões...</p>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // INICIALIZAÇÃO DO MAPA (Leaflet.js)
+    // =========================================================================
+
+    // L.map('id-da-div') → cria o mapa dentro da div com id="mapa"
+    // setView([lat, lng], zoom) → define o centro inicial e o nível de zoom
+    // Usamos coordenadas de Bento Gonçalves/RS como ponto de partida, mas
+    // o mapa se moverá automaticamente conforme os alunos aparecerem.
+    
+     const mapa = L.map("mapa").setView([-29.163783538032643, -51.521446973622766], 15);
+    // L.tileLayer → define a "textura" do mapa (as imagens dos blocos)
+    // O OpenStreetMap é gratuito e não exige nenhuma API key!
+    // {z}, {x}, {y} são variáveis do Leaflet para o sistema de tiles.
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(mapa);
+
+
+    // =========================================================================
+    // CONTROLE DE MARCADORES (Pinos no Mapa)
+    // =========================================================================
+    // Dicionário que mapeia socket.id → objeto Marker do Leaflet
+    // Mantemos a referência para poder MOVER ou REMOVER o marcador depois.
+    const marcadores = {};
+
+    // Cria um ícone HTML personalizado para cada aluno.
+    // Usamos DivIcon para ter controle total sobre o visual do pino.
+    function criarIcone(nome) {
+      return L.divIcon({
+        className: "", // Remove a classe padrão do Leaflet
+        html: `
+          <div style="
+            background: #1f6feb;
+            border: 3px solid #58a6ff;
+            border-radius: 50% 50% 50% 0;
+            width: 36px; height: 36px;
+            transform: rotate(-45deg);
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+          ">
+            <span style="transform: rotate(45deg); font-size: 16px;">👤</span>
+          </div>
+          <div style="
+            margin-top: 2px;
+            background: rgba(22,27,34,0.9);
+            color: #e6edf3;
+            border: 1px solid #30363d;
+            border-radius: 6px;
+            padding: 2px 6px;
+            font-size: 11px;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            font-weight: bold;
+            white-space: nowrap;
+            text-align: center;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+          ">${nome}</div>
+        `,
+        iconAnchor: [18, 36], // Ponto de ancoragem: base do pino
+        popupAnchor: [0, -40],
+      });
+    }
+
+    // Adiciona ou atualiza um marcador no mapa
+    function adicionarOuMoverMarcador(id, nome, lat, lng) {
+      if (marcadores[id]) {
+        // Já existe: apenas movemos para a nova posição
+        marcadores[id].setLatLng([lat, lng]);
+      } else {
+        // Não existe: criamos um novo marcador
+        const icone = criarIcone(nome);
+        const marcador = L.marker([lat, lng], { icon: criarIcone(nome) }).addTo(mapa) 
+          .bindPopup(`<b>👤 ${nome}</b><br>Latitude: ${lat.toFixed(5)}, Longitude: ${lng.toFixed(5)}`);
+        
+        marcadores[id] = marcador;
+      }
+
+    }
+
+    // Remove o marcador do mapa quando aluno desconecta
+    function removerMarcador(id) {
+      if (marcadores[id]) {
+        mapa.removeLayer(marcadores[id]); // Remove do mapa visualmente
+        delete marcadores[id];            // Remove do nosso dicionário
+      }
+    }
+
+
+    // =========================================================================
+    // PAINEL LATERAL — Lista de alunos
+    // =========================================================================
+    // Objeto espelho para rastrear quem está na lista (id → { nome, temGPS })
+    const alunosPainel = {};
+
+    function atualizarPainel() {
+      const lista = document.getElementById("lista-alunos");
+      const ids = Object.keys(alunosPainel);
+
+      if (ids.length === 0) {
+        lista.innerHTML = '<p style="color:#6e7681; font-size:0.8rem;">Aguardando conexões...</p>';
+      } else {
+        lista.innerHTML = ids.map((id) => {
+          const a = alunosPainel[id];
+          const dotClass = a.temGPS ? "status-dot" : "status-dot sem-gps";
+          return `<div class="aluno-item">
+            <span class="${dotClass}"></span>
+            <span>${a.nome}</span>
+          </div>`;
+        }).join("");
+      }
+
+      document.getElementById("num-alunos").textContent = ids.length;
+    }
+
+
+    // =========================================================================
+    // CONEXÃO COM O SERVIDOR VIA SOCKET.IO
+    // =========================================================================
+    // io() → conecta ao servidor Socket.io do mesmo host/porta que serviu esta página.
+    // Não precisamos especificar URL porque estamos no mesmo servidor!
+    const socket = io();
+
+    socket.on("connect", () => {
+      console.log("✅ Mapa conectado ao servidor. ID:", socket.id);
+    });
+
+    // -------------------------------------------------------------------------
+    // EVENTO: "estado-inicial"
+    // -------------------------------------------------------------------------
+    // Recebido quando ESTE cliente se conecta, com todos os alunos já no mapa.
+    // Útil se o professor fechar e reabrir o mapa sem derrubar o servidor.
+    socket.on("estado-inicial", (alunos) => {
+      console.log("📦 Estado inicial recebido:", alunos);
+
+      for (const [id, dados] of Object.entries(alunos)) {
+        alunosPainel[id] = { nome: dados.nome, temGPS: dados.lat !== null };
+        if (dados.lat && dados.lng) {
+          adicionarOuMoverMarcador(id, dados.nome, dados.lat, dados.lng);
+        }
+        atualizarPainel();
+      }
+      
+    });
+
+    // -------------------------------------------------------------------------
+    // EVENTO: "posicao-atualizada"
+    // -------------------------------------------------------------------------
+    // O evento mais importante! Chega toda vez que um aluno envia nova coordenada.
+    // Payload: { id, nome, lat, lng }
+    socket.on("posicao-atualizada", (dados) => {
+      alunosPainel[dados.id] = { nome: dados.nome, temGPS: true
+       };
+      atualizarPainel();
+      adicionarOuMoverMarcador(dados.id, dados.nome, dados.lat, dados.lng);
+
+      
+      
+    });
+
+    // -------------------------------------------------------------------------
+    // EVENTO: "aluno-saiu"
+    // -------------------------------------------------------------------------
+    // Disparado pelo servidor quando detecta uma desconexão de cliente.
+    // Payload: { id }
+    socket.on("aluno-saiu", (dados) => {
+      const nome = alunosPainel[dados.id]?.nome || "Desconhecido";
+      console.log(`❌ Aluno "${nome}" saiu do radar.`);
+
+      // Remove do painel e do mapa
+      delete alunosPainel[dados.id];
+      atualizarPainel();
+      removerMarcador(dados.id);
+    });
+  </script>
+</body>
+</html>
